@@ -11,7 +11,9 @@ import re
 from common_db_runtime import (
     connect_common_db,
     disconnect_common_db,
+    env_default_context,
     get_common_db_meta,
+    list_schemas,
     resolve_common_context_from_token,
 )
 
@@ -84,7 +86,8 @@ def _safe_join_data_dir(p: str) -> str:
 
 def _extract_bearer_token(authorization: str) -> str:
     if not authorization:
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
+        # No token: resolve_common_context_from_token() falls back to .env (COMMON_DB_NAME)
+        return ""
 
     parts = authorization.split(" ", 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
@@ -159,7 +162,7 @@ def status(
     x_target_schema: str = Header(default="", alias="X-Target-Schema"),
     x_target_db: str = Header(default="", alias="X-Target-DB"),
 ):
-    if not authorization:
+    if not authorization and env_default_context() is None:
         return {"connected": False, "context": None, "meta": get_common_db_meta()}
 
     token = _extract_bearer_token(authorization)
@@ -176,6 +179,17 @@ def status(
 @router.post("/disconnect")
 def disconnect():
     return disconnect_common_db()
+
+
+@router.get("/schemas")
+def schemas(db: str = ""):
+    """Dev helper: list schemas in COMMON_DB_NAME (or ?db=...) to pick COMMON_DB_SCHEMA."""
+    try:
+        return list_schemas(db or None)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"DB error: {e}")
 
 
 @router.get("/meta")
@@ -198,10 +212,7 @@ async def save_prediction_results_to_common_db(
         clear_request_context,
     )
 
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing or invalid authorization")
-
-    token = authorization.split(" ", 1)[1].strip()
+    token = _extract_bearer_token(authorization)
     db = None
 
     try:
@@ -329,10 +340,7 @@ async def save_trained_model_to_common_db(
         clear_request_context,
     )
 
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="Missing or invalid authorization")
-
-    token = authorization.split(" ", 1)[1].strip()
+    token = _extract_bearer_token(authorization)
 
     ctx = resolve_common_context_from_token(
         token,
@@ -435,10 +443,7 @@ async def auto_save_training_results(
         clear_request_context,
     )
 
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing authorization")
-
-    token = authorization.split(" ", 1)[1].strip()
+    token = _extract_bearer_token(authorization)
     db = None
 
     try:
@@ -636,10 +641,7 @@ async def get_model_results(
         clear_request_context,
     )
 
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing authorization")
-
-    token = authorization.split(" ", 1)[1].strip()
+    token = _extract_bearer_token(authorization)
     db = None
 
     try:

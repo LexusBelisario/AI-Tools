@@ -59,7 +59,6 @@ exported_models/
 .DS_Store
 Thumbs.db
 desktop.ini
-run.bat
 
 # =======================================================
 # Docker

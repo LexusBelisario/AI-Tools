@@ -23,7 +23,8 @@ EXPORT_DIR = os.path.join(os.getcwd(), "exported_models")
 
 def _extract_bearer_token(authorization: str) -> str:
     if not authorization:
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
+        # No token: resolve_common_context_from_token() falls back to .env (COMMON_DB_NAME)
+        return ""
 
     parts = authorization.split(" ", 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":

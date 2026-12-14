@@ -39,6 +39,19 @@ def _env(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
 
 
+def env_default_context() -> Optional[Dict[str, Any]]:
+    """
+    Database context taken straight from .env (no token / other app needed):
+        COMMON_DB_NAME    exact database name
+        COMMON_DB_SCHEMA  schema name (default: public)
+    Returns None when COMMON_DB_NAME is not set.
+    """
+    db = _env("COMMON_DB_NAME")
+    if not db:
+        return None
+    return {"db": db, "schema": _env("COMMON_DB_SCHEMA") or "public", "user": "env"}
+
+
 def _jwt_secret() -> str:
     return _env("JWT_SECRET") or _env("SECRET_KEY")
 
@@ -155,7 +168,7 @@ def _validate_schema_exists(db_name: str, schema_name: str) -> bool:
 # Token → context resolution
 # =========================
 def resolve_common_context_from_token(
-    token: str,
+    token: Optional[str],
     db_override: Optional[str] = None,
     schema_override: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -168,19 +181,35 @@ def resolve_common_context_from_token(
         - municipal_access : exact schema name      (e.g. 'PH0403406_Calauan')
 
     Headers X-Target-DB / X-Target-Schema can override the token values.
+    Precedence: headers > token claims > .env (COMMON_DB_NAME / COMMON_DB_SCHEMA).
+    The token is optional when COMMON_DB_NAME is set in .env.
     """
-    payload = _decode_token(token)
+    env_ctx = env_default_context() or {}
+    payload = {}
+    if token:
+        try:
+            payload = _decode_token(token)
+        except HTTPException:
+            # Expired/invalid token (e.g. stale one cached in the browser):
+            # ignore it when .env already defines the database, else fail as before.
+            if not env_ctx:
+                raise
+            print("Warning: invalid/expired token ignored, using COMMON_DB_NAME from .env")
 
     # --- extract user ---
-    user = payload.get("user")
+    user = payload.get("user") or env_ctx.get("user")
 
     # --- resolve database name ---
-    db_name = db_override or payload.get("province_access")
+    db_name = db_override or payload.get("province_access") or env_ctx.get("db")
 
     if not db_name:
         raise HTTPException(
             status_code=401,
-            detail=f"Token missing 'province_access'. Token claims: {list(payload.keys())}",
+            detail=(
+                "No database selected: token has no 'province_access' and "
+                "COMMON_DB_NAME is not set in .env. "
+                f"Token claims: {list(payload.keys())}"
+            ),
         )
 
     if not _validate_database_exists(db_name):
@@ -190,12 +219,15 @@ def resolve_common_context_from_token(
         )
 
     # --- resolve schema name ---
-    schema = schema_override or payload.get("municipal_access")
+    schema = schema_override or payload.get("municipal_access") or env_ctx.get("schema")
 
     if not schema:
         raise HTTPException(
             status_code=401,
-            detail=f"Token missing 'municipal_access'. Token claims: {list(payload.keys())}",
+            detail=(
+                "No schema selected: token has no 'municipal_access' and "
+                f"COMMON_DB_SCHEMA is not set in .env. Token claims: {list(payload.keys())}"
+            ),
         )
 
     if not _validate_schema_exists(db_name, schema):
@@ -211,9 +243,12 @@ def resolve_common_context_from_token(
 # Public API used by routes
 # =========================
 def get_request_session() -> Session:
-    ctx = get_request_context()
+    ctx = get_request_context() or env_default_context()
     if not ctx:
-        raise HTTPException(status_code=401, detail="No request context set (missing token?)")
+        raise HTTPException(
+            status_code=401,
+            detail="No request context set (missing token, and COMMON_DB_NAME not set in .env)",
+        )
 
     db_name = ctx.get("db")
     if not db_name:
@@ -241,6 +276,21 @@ def connect_common_db(ctx: Dict[str, Any]) -> Dict[str, Any]:
         clear_request_context()
 
 
+def list_schemas(db_name: Optional[str] = None) -> Dict[str, Any]:
+    """List user schemas (with table counts) in db_name, default COMMON_DB_NAME."""
+    db_name = db_name or _env("COMMON_DB_NAME")
+    if not db_name:
+        raise HTTPException(status_code=400, detail="No db given and COMMON_DB_NAME not set in .env")
+    with _get_engine(db_name).connect() as conn:
+        rows = conn.execute(text(
+            "SELECT n.nspname, COUNT(c.oid) FILTER (WHERE c.relkind IN ('r','p')) "
+            "FROM pg_namespace n LEFT JOIN pg_class c ON c.relnamespace = n.oid "
+            "WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' "
+            "GROUP BY n.nspname ORDER BY n.nspname"
+        )).fetchall()
+    return {"db": db_name, "schemas": [{"schema": r[0], "tables": r[1]} for r in rows]}
+
+
 def disconnect_common_db() -> Dict[str, Any]:
     clear_request_context()
     return {"connected": False, "context": None, "meta": get_common_db_meta()}
@@ -253,4 +303,7 @@ def get_common_db_meta() -> Dict[str, Any]:
         "user": _env("COMMON_DB_USER"),
         "sslmode": _env("COMMON_DB_SSLMODE", "require"),
         "alg": _jwt_alg(),
+        "env_mode": env_default_context() is not None,
+        "env_db": _env("COMMON_DB_NAME"),
+        "env_schema": (_env("COMMON_DB_SCHEMA") or "public") if _env("COMMON_DB_NAME") else "",
     }

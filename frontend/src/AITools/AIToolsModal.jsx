@@ -107,11 +107,26 @@ export default function AIToolsModal({
   const [commonBusy, setCommonBusy] = useState(false);
   const [commonError, setCommonError] = useState("");
 
+  // Env mode: backend has COMMON_DB_NAME in .env, so no token / host app is needed.
+  const [envMode, setEnvMode] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API}/common/meta`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((m) => {
+        if (!cancelled && m?.env_mode) setEnvMode(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const resolvedSchema = commonStatus?.context?.schema || null;
   const userSchema = externalSchema || resolvedSchema;
 
   const connectCommon = async ({ tokenOnly = false } = {}) => {
-    if (!token) {
+    if (!token && !envMode) {
       setCommonError("No token received.");
       return;
     }
@@ -122,7 +137,7 @@ export default function AIToolsModal({
     console.log("🔄 Connecting with schema:", externalSchema);
 
     try {
-      const headers = { Authorization: `Bearer ${token}` };
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
       if (!tokenOnly) {
         if (userSchema) headers["X-Target-Schema"] = userSchema;
         if (userDb) headers["X-Target-DB"] = userDb;
@@ -541,11 +556,11 @@ export default function AIToolsModal({
       return;
     }
 
-    if (token) {
+    if (token || envMode) {
       resetAllState();
       connectCommon({ tokenOnly: true });
     }
-  }, [isOpen, token]);
+  }, [isOpen, token, envMode]);
 
   useEffect(() => {
     setSelectedTable("");
@@ -619,7 +634,7 @@ export default function AIToolsModal({
                   Disconnect
                 </button>
               ) : (
-                <button className="blgf-ai-btn-primary" disabled={commonBusy || !token} onClick={connectCommon}>
+                <button className="blgf-ai-btn-primary" disabled={commonBusy || (!token && !envMode)} onClick={connectCommon}>
                   {commonBusy ? "Connecting..." : "Connect"}
                 </button>
               )}
@@ -704,6 +719,7 @@ export default function AIToolsModal({
             setLoadingMap={setLoadingMap}
             setLoadingFieldName={setLoadingFieldName}
             token={token}
+            envMode={envMode}
             userDb={userDb}
             preSelectedModel={preSelectedRunModel}
             openRunSaved={openRunSaved}

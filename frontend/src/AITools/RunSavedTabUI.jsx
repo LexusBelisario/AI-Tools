@@ -7,6 +7,7 @@ export default function RunSavedTabUI({
   setLoadingMap,
   setLoadingFieldName,
   token = "",
+  envMode = false,
   userDb = null,
   preSelectedModel = null,
   openRunSaved = false,
@@ -70,7 +71,7 @@ export default function RunSavedTabUI({
   };
 
   const loadAvailableModels = async () => {
-    if (!token) {
+    if (!token && !envMode) {
       setError("Authentication token is missing. Please reconnect.");
       setAvailableModels([]);
       return;
@@ -212,7 +213,7 @@ export default function RunSavedTabUI({
     setError(null);
     setResult(null);
 
-    if (!token) {
+    if (!token && !envMode) {
       setError("Authentication token is missing. Please reconnect.");
       return;
     }
